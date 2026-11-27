@@ -1,17 +1,16 @@
-"""Plain Issue content and agent-verifiable completion contracts."""
+"""Plain Issue content, decision, and status contracts."""
 
-from copy import deepcopy
 import unittest
 
 from modern_requirements.cli import (
     RequirementError,
     issue_decision,
+    issue_status,
     parse_body,
     render_body,
-    validate_report,
     validate_requirement,
 )
-from tests.requirements_fixtures import completion, requirement
+from tests.requirements_fixtures import requirement
 
 
 class RequirementContractTests(unittest.TestCase):
@@ -23,7 +22,6 @@ class RequirementContractTests(unittest.TestCase):
         body = render_body(value)
         self.assertEqual(parse_body(value["title"], body), value)
         self.assertNotIn("<!--", body)
-        # The hidden metadata marker appended by 631c5a5 is no longer a format.
         for suffix in (
             "\nManual note\n",
             "\n<!-- requirement-pool:v1 eyJzY2hlbWEiOjF9 -->\n",
@@ -45,7 +43,6 @@ class RequirementContractTests(unittest.TestCase):
     def test_pending_ideas_roundtrip_without_acceptance_but_approved_work_requires_it(
         self,
     ):
-        # Capture a real idea without fabricating acceptance or losing its source.
         for source in (None, "Current conversation"):
             for acceptance in (None, []):
                 with self.subTest(source=source, acceptance=acceptance):
@@ -72,7 +69,6 @@ class RequirementContractTests(unittest.TestCase):
                         )
 
     def test_pending_acceptance_when_supplied_must_still_be_well_formed(self):
-        # Pending exempts absent criteria, not malformed criteria or missing core content.
         for change in (
             {"acceptance": None},
             {"acceptance": [{"criterion": "Incomplete criterion"}]},
@@ -97,46 +93,27 @@ class RequirementContractTests(unittest.TestCase):
                 issue_decision({"labels": [{"name": name} for name in names]})
             self.assertEqual(caught.exception.code, "STATE_CONFLICT")
 
-    def test_completion_requires_current_full_coverage_and_durable_evidence(self):
-        detail = {"number": 4, "requirement": requirement()}
-        report = completion(detail)
-        self.assertEqual(validate_report(report, 4, requirement()), report)
-        for mutate in (
-            lambda x: x.update(issue_number=5),
-            # 05e8f76 required a content hash; reports now bind to the Issue only.
-            lambda x: x.update(content_version="0" * 64),
-            lambda x: x.update(results=[]),
-            lambda x: x["results"][0].update(result="unknown"),
-            lambda x: x["results"][0].update(criterion="Different condition"),
-            lambda x: x["results"][0].update(actual_result=""),
-            lambda x: x["results"][0].update(
-                evidence=[
-                    {"kind": "url", "url": "/tmp/results", "description": "Local path"}
-                ]
-            ),
-            lambda x: x.update(repository_changes=True),
-        ):
-            broken = deepcopy(report)
-            mutate(broken)
-            with (
-                self.subTest(broken=broken),
-                self.assertRaises(RequirementError) as caught,
-            ):
-                validate_report(broken, 4, requirement())
-            self.assertEqual(caught.exception.code, "INVALID_COMPLETION_REPORT")
-            self.assertEqual(caught.exception.exit_code, 1)
-
-    def test_report_cannot_duplicate_one_condition_and_omit_another(self):
-        value = requirement()
-        value["acceptance"].append(
-            {
-                "criterion": "Optional columns are identified.",
-                "verification": "Compare optional columns with the schema.",
-                "pass_condition": "Every optional column is listed.",
+    def test_deferred_status_allows_open_pending_and_approved_but_rejects_closed(self):
+        for decision in ("pending", "approved"):
+            issue = {
+                "state": "open",
+                "state_reason": None,
+                "labels": [
+                    {"name": "requirement"},
+                    {"name": f"decision:{decision}"},
+                    {"name": "status:deferred"},
+                ],
             }
-        )
-        detail = {"number": 1, "requirement": value}
-        report = completion(detail)
-        report["results"][1] = deepcopy(report["results"][0])
-        with self.assertRaises(RequirementError):
-            validate_report(report, 1, value)
+            self.assertEqual(issue_status(issue), "deferred")
+        closed_deferred = {
+            "state": "closed",
+            "state_reason": "completed",
+            "labels": [
+                {"name": "requirement"},
+                {"name": "decision:approved"},
+                {"name": "status:deferred"},
+            ],
+        }
+        with self.assertRaises(RequirementError) as caught:
+            issue_status(closed_deferred)
+        self.assertEqual(caught.exception.code, "STATE_CONFLICT")

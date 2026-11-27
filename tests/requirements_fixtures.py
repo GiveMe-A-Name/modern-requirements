@@ -1,7 +1,7 @@
-"""English requirement examples and stateful, offline GitHub responses."""
+"""Requirement examples and stateful, offline GitHub responses."""
 
 from copy import deepcopy
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from modern_requirements.cli import RequirementError
 
@@ -22,53 +22,19 @@ def requirement():
     }
 
 
-def completion(detail, *, repository_changes=False):
-    result = {
-        "issue_number": detail["number"],
-        "repository_changes": repository_changes,
-        "results": [
-            {
-                **item,
-                "result": "passed",
-                "actual_result": "The documented columns match the required schema.",
-                "evidence": [
-                    {
-                        "kind": "inline",
-                        "content": "Compared the reference and schema: symbol is text, trade_date is a date, and pnl is numeric.",
-                    }
-                ],
-            }
-            for item in detail["requirement"]["acceptance"]
-        ],
-    }
-    if repository_changes:
-        result.update(
-            checks=[
-                {
-                    "command": "pnpm test:ut",
-                    "result": "passed",
-                    "actual_result": "All tests passed.",
-                    "evidence": [
-                        {
-                            "kind": "url",
-                            "url": "https://github.com/web-infra-dev/modern.js/actions/runs/123",
-                            "description": "Passing regression run",
-                        }
-                    ],
-                }
-            ],
-            pull_requests=[10],
-        )
-    return result
-
-
 class FakeGitHub:
     """Imitate supported REST endpoints; never run gh or contact GitHub."""
 
     def __init__(self):
         self.issues = {}
         self.comments = {}
-        self.labels = {"✨ feature request": {"name": "✨ feature request"}}
+        self.labels = {
+            "✨ feature request": {
+                "name": "✨ feature request",
+                "color": "a2eeef",
+                "description": "New feature or request",
+            }
+        }
         self.calls = []
         self.permissions = {"push": True}
         self.pulls = {}
@@ -91,9 +57,16 @@ class FakeGitHub:
             return {"permissions": self.permissions}
         if route == "/labels":
             if method == "POST":
-                self.labels[payload["name"]] = payload
-                return payload
+                self.labels[payload["name"]] = deepcopy(payload)
+                return self.labels[payload["name"]]
             return self._page(list(self.labels.values()), query)
+        if route.startswith("/labels/"):
+            name = unquote(route.removeprefix("/labels/"))
+            if name not in self.labels:
+                raise RequirementError("NOT_FOUND", "Label not found", http_status=404)
+            if method == "PATCH":
+                self.labels[name].update(payload)
+            return self.labels[name]
         if route == "/issues":
             if method == "POST":
                 number = max(self.issues, default=0) + 1
@@ -104,27 +77,32 @@ class FakeGitHub:
                     "body": payload["body"],
                     "state": "open",
                     "state_reason": None,
+                    "created_at": f"2026-11-15T00:00:{number:02d}Z",
                     "labels": [{"name": name} for name in payload["labels"]],
                 }
                 self.issues[number] = issue
                 return issue
             values = sorted(
                 self.issues.values(),
-                key=lambda value: value["number"],
+                key=lambda value: (value.get("created_at", ""), value["number"]),
                 reverse=query.get("direction") != "asc",
             )
             if query.get("labels"):
+                required = set(query["labels"].split(","))
                 values = [
                     v
                     for v in values
-                    if query["labels"] in [label["name"] for label in v["labels"]]
+                    if required <= {label["name"] for label in v["labels"]}
                 ]
             if query.get("state", "all") != "all":
                 values = [v for v in values if v["state"] == query["state"]]
             return self._page(values, query)
         parts = route.strip("/").split("/")
         if len(parts) == 2 and parts[0] == "pulls":
-            return self.pulls[int(parts[1])]
+            number = int(parts[1])
+            if number not in self.pulls:
+                raise RequirementError("NOT_FOUND", "PR not found", http_status=404)
+            return self.pulls[number]
         if len(parts) == 3 and parts[0] == "issues" and parts[2] == "comments":
             number = int(parts[1])
             comments = self.comments.setdefault(number, [])

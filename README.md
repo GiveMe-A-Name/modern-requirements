@@ -1,6 +1,8 @@
 # modern-requirements
 
-用结构化 JSON 向 `web-infra-dev/modern.js` 提交功能需求。CLI 将需求保存为 GitHub Issue，使用 Modern.js 的功能建议标题、正文格式和标签。编辑直接更新 Issue，审批和进度记录在标签中。所有状态流转评论仅保留标题、状态流转和简短原因：完成时标题为“需求完成报告”，其他流转为“需求状态更新”。完成前仍需提交完整验收报告，取消和恢复仍需提交人类确认，供 CLI 校验；评论不保存报告 JSON、验收明细、检查结果或人类确认对象。
+用结构化 JSON 向 `web-infra-dev/modern.js` 提交与管理功能需求。CLI 将需求保存为 GitHub Issue，自动使用 Modern.js 的功能建议标题前缀（`[Feature]:`）、正文模板和 `✨ feature request` 标签。编辑直接更新 Issue，审批（`decision:*`）和进度（`status:*`，含 `deferred` 暂缓状态）记录在标签中。
+
+认领（`todo`/`blocked` → `doing`）与普通编辑不产生噪音评论；其他状态流转会写入简洁的 Markdown 评论（完成时标题为“需求完成报告”并附上关联 PR，其他流转为“需求状态更新”）。所有写操作在返回成功前都会自动做写权限预检查与写后只读回读校验（含瞬时延迟重试）。
 
 ## 安装
 
@@ -20,17 +22,34 @@ modern-requirements --help
 uv tool install path/to/modern_requirements-0.1.1-py3-none-any.whl
 ```
 
-## 提交需求
+## 常用工作流
 
-`create --help` 提供待审批需求和已批准需求的 JSON 示例。保存示例并换成真实需求内容后，可以提交一个待审批的功能建议。
+准备需求 JSON（包含 `title`、`problem`、`expected_outcome`，可选 `source`；已批准需求需包含 `acceptance` 列表，每项含 `criterion`、`verification`、`pass_condition`）：
 
 ```sh
-modern-requirements create --help
-modern-requirements create --input idea.json --registration-source human --decision pending
+# 收集待审批想法 / 提交已批准需求
+modern-requirements create --input idea.json --decision pending
+modern-requirements create --input requirement.json --decision approved
+
+# 列表查询（服务端按状态与决策过滤，按命中条数分页）
 modern-requirements list --decision pending
+modern-requirements list --status todo --decision approved
+
+# 查看详情与评论分页（默认每页 10 条，首页不重复返回原始 body）
+modern-requirements get 123
+
+# 更新需求或直接审批已保存内容
+modern-requirements edit 123 --input requirement.json
+modern-requirements edit 123 --approve
+
+# 状态流转：认领无需 --reason 且不发评论；支持 deferred 暂缓；完成时使用 --pr 或 --no-pr
+modern-requirements transition 123 --from todo --to doing
+modern-requirements transition 123 --from todo --to deferred --reason "延后至下个版本排期。"
+modern-requirements transition 123 --from doing --to done --reason "PR 已合入且全部验收通过。" --pr 456
+modern-requirements transition 123 --from doing --to done --reason "文档需求验收通过，无需代码 PR。" --no-pr
 ```
 
-创建和修改需求需要 Modern.js 仓库的写权限。第一次提交会添加缺少的工作流标签。提交成功时返回 Issue 编号和链接。用 `get` 查看详情和评论，用 `edit` 更新或审批需求，用 `transition` 流转状态。
+创建和修改需求需要 `web-infra-dev/modern.js` 仓库的写权限。首次提交或流转至 `deferred` 时会自动补齐缺失的工作流标签并同步标签描述。成功输出为单行 UTF-8 JSON（`ok: true`），写操作仅返回 Issue 摘要（及已发布评论的 `audit_url`）。
 
 ## 开发
 
